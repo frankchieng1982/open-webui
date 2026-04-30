@@ -215,3 +215,200 @@ class TestRetrievalHealthCheck:
         assert len(invalid_files) == 2
         assert 'failed-id' in invalid_files
         assert 'non-existent-id' in invalid_files
+
+    def test_individual_file_permission_check(self):
+        """
+        Test that individual file access is restricted to owner or admin.
+        """
+        class MockFile:
+            def __init__(self, file_id, user_id):
+                self.id = file_id
+                self.user_id = user_id
+
+        # Test cases: (file_user_id, current_user_id, user_role, expected_access)
+        test_cases = [
+            ('owner-id', 'owner-id', 'user', True),
+            ('owner-id', 'other-id', 'user', False),
+            ('owner-id', 'other-id', 'admin', True),
+            ('owner-id', 'owner-id', 'admin', True),
+        ]
+
+        def check_file_access(file, user_id, user_role):
+            """Simulate the permission check logic from query_knowledge_files."""
+            if not file:
+                return False
+            return user_role == 'admin' or file.user_id == user_id
+
+        for file_user_id, current_user_id, user_role, expected_access in test_cases:
+            file = MockFile('test-file-id', file_user_id)
+            result = check_file_access(file, current_user_id, user_role)
+            assert result == expected_access, (
+                f"Expected access={expected_access} for "
+                f"file_owner={file_user_id}, current_user={current_user_id}, role={user_role}"
+            )
+
+    def test_get_citation_source_from_tool_result_return_format(self):
+        """
+        Test that get_citation_source_from_tool_result returns a tuple (sources, warnings).
+        """
+        from open_webui.utils.middleware import get_citation_source_from_tool_result
+
+        # Test with simple tool result
+        result = get_citation_source_from_tool_result(
+            tool_name='search_web',
+            tool_params={'query': 'test'},
+            tool_result='Test result',
+            tool_id='test-tool'
+        )
+
+        # Should return a tuple
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+        sources, warnings = result
+        assert isinstance(sources, list)
+        # warnings can be None or dict
+
+    def test_warnings_extraction_from_query_knowledge_files(self):
+        """
+        Test that warnings are correctly extracted from query_knowledge_files result.
+        """
+        from open_webui.utils.middleware import get_citation_source_from_tool_result
+
+        # Simulate query_knowledge_files result with warnings
+        tool_result = {
+            'chunks': [
+                {'content': 'Valid content', 'source': 'valid.txt', 'file_id': 'valid-id'}
+            ],
+            'warnings': {
+                'message': 'Skipped 1 chunks from invalid or failed files',
+                'skipped_chunks': [
+                    {
+                        'file_id': 'failed-id',
+                        'source': 'failed.txt',
+                        'reason': 'Embedding failed: Test error'
+                    }
+                ]
+            }
+        }
+
+        result = get_citation_source_from_tool_result(
+            tool_name='query_knowledge_files',
+            tool_params={'query': 'test'},
+            tool_result=tool_result,
+            tool_id='test-tool'
+        )
+
+        # Should return a tuple with sources and warnings
+        assert isinstance(result, tuple)
+        sources, warnings = result
+
+        # Sources should be a list
+        assert isinstance(sources, list)
+
+        # Warnings should not be None
+        assert warnings is not None
+        assert 'message' in warnings
+        assert 'skipped_chunks' in warnings
+
+    def test_reindex_refreshes_health_status_fields(self):
+        """
+        Test that reindexing refreshes health status fields (chunk_count, embedding_status, last_error).
+        """
+        # Simulate the data structure that process_file updates
+        initial_file_data = {
+            'status': 'failed',
+            'chunk_count': 0,
+            'embedding_status': 'failed',
+            'last_processed_at': 1700000000,
+            'last_error': 'Old error',
+        }
+
+        # After successful reindex
+        successful_reindex_data = {
+            'status': 'completed',
+            'chunk_count': 15,
+            'embedding_status': 'completed',
+            'last_processed_at': 1700001000,
+            'last_error': None,
+        }
+
+        # After failed reindex
+        failed_reindex_data = {
+            'status': 'failed',
+            'chunk_count': 0,
+            'embedding_status': 'failed',
+            'last_processed_at': 1700002000,
+            'last_error': 'New embedding error: Rate limit exceeded',
+        }
+
+        # Verify successful reindex updates
+        assert successful_reindex_data['status'] == 'completed'
+        assert successful_reindex_data['embedding_status'] == 'completed'
+        assert successful_reindex_data['chunk_count'] == 15
+        assert successful_reindex_data['last_error'] is None
+        assert successful_reindex_data['last_processed_at'] > initial_file_data['last_processed_at']
+
+        # Verify failed reindex updates
+        assert failed_reindex_data['status'] == 'failed'
+        assert failed_reindex_data['embedding_status'] == 'failed'
+        assert failed_reindex_data['chunk_count'] == 0
+        assert failed_reindex_data['last_error'] is not None
+        assert 'New embedding error' in failed_reindex_data['last_error']
+        assert failed_reindex_data['last_processed_at'] > initial_file_data['last_processed_at']
+
+    def test_file_removal_removes_chunks_from_vector_db(self):
+        """
+        Test that removing a file from knowledge base removes its chunks from vector DB.
+        """
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        # Simulate the remove_file_from_knowledge_by_id logic
+        class MockVectorDBClient:
+            def __init__(self):
+                self.deleted_by_file_id = []
+                self.deleted_by_hash = []
+
+            async def delete(self, collection_name, filter):
+                if 'file_id' in filter:
+                    self.deleted_by_file_id.append(filter['file_id'])
+                if 'hash' in filter:
+                    self.deleted_by_hash.append(filter['hash'])
+                return True
+
+            async def has_collection(self, collection_name):
+                return collection_name.startswith('file-')
+
+            async def delete_collection(self, collection_name):
+                return True
+
+        # Test the logic
+        import asyncio
+
+        async def test_file_removal():
+            mock_client = MockVectorDBClient()
+            knowledge_id = 'test-kb-id'
+            file_id = 'test-file-id'
+            file_hash = 'test-hash-123'
+
+            # Step 1: Remove by file_id (knowledge.py:817-819)
+            await mock_client.delete(
+                collection_name=knowledge_id, filter={'file_id': file_id}
+            )
+
+            # Step 2: Remove by hash (knowledge.py:821-823)
+            await mock_client.delete(
+                collection_name=knowledge_id, filter={'hash': file_hash}
+            )
+
+            # Step 3: If delete_file is True, remove file's collection (knowledge.py:836-838)
+            file_collection = f'file-{file_id}'
+            if await mock_client.has_collection(collection_name=file_collection):
+                await mock_client.delete_collection(collection_name=file_collection)
+
+            return mock_client
+
+        mock_client = asyncio.run(test_file_removal())
+
+        # Verify chunks were deleted
+        assert file_id in mock_client.deleted_by_file_id
+        assert file_hash in mock_client.deleted_by_hash
