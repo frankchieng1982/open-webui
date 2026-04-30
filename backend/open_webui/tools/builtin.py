@@ -2177,6 +2177,8 @@ async def query_knowledge_files(
             collection_names = [knowledge_base.id for knowledge_base in result.items]
 
         chunks = []
+        invalid_files = set()
+        skipped_chunks = []
 
         # Add note results first
         chunks.extend(note_results)
@@ -2197,10 +2199,41 @@ async def query_knowledge_files(
                 distances = query_results.get('distances', [[]])[0]
 
                 for idx, doc in enumerate(documents):
+                    file_id = metadatas[idx].get('file_id', '')
+                    source = metadatas[idx].get('source', metadatas[idx].get('name', 'Unknown'))
+
+                    if file_id and file_id not in invalid_files:
+                        file = await Files.get_file_by_id(file_id)
+                        if not file:
+                            invalid_files.add(file_id)
+                            skipped_chunks.append({
+                                'file_id': file_id,
+                                'source': source,
+                                'reason': 'File not found in database'
+                            })
+                            continue
+
+                        file_data = file.data or {}
+                        embedding_status = file_data.get('embedding_status')
+                        status = file_data.get('status')
+
+                        if embedding_status == 'failed' or status == 'failed':
+                            invalid_files.add(file_id)
+                            last_error = file_data.get('last_error', 'Unknown error')
+                            skipped_chunks.append({
+                                'file_id': file_id,
+                                'source': source,
+                                'reason': f'Embedding failed: {last_error}'
+                            })
+                            continue
+
+                    elif file_id in invalid_files:
+                        continue
+
                     chunk_info = {
                         'content': doc,
-                        'source': metadatas[idx].get('source', metadatas[idx].get('name', 'Unknown')),
-                        'file_id': metadatas[idx].get('file_id', ''),
+                        'source': source,
+                        'file_id': file_id,
                     }
                     if idx < len(distances):
                         chunk_info['distance'] = distances[idx]
@@ -2209,7 +2242,17 @@ async def query_knowledge_files(
         # Limit to requested count
         chunks = chunks[:count]
 
-        return json.dumps(chunks, ensure_ascii=False)
+        result = {
+            'chunks': chunks,
+        }
+
+        if skipped_chunks:
+            result['warnings'] = {
+                'message': f'Skipped {len(skipped_chunks)} chunks from invalid or failed files',
+                'skipped_chunks': skipped_chunks
+            }
+
+        return json.dumps(result, ensure_ascii=False)
     except Exception as e:
         log.exception(f'query_knowledge_files error: {e}')
         return json.dumps({'error': str(e)})
