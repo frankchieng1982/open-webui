@@ -220,7 +220,7 @@ def _split_tool_calls(
 
 def get_citation_source_from_tool_result(
     tool_name: str, tool_params: dict, tool_result: str, tool_id: str = ''
-) -> list[dict]:
+) -> tuple[list[dict], Optional[dict]]:
     """
     Parse a tool's result and convert it to source dicts for citation display.
 
@@ -229,10 +229,13 @@ def get_citation_source_from_tool_result(
     - document: list of document contents
     - metadata: list of metadata objects with source, file_id, name fields
 
-    Returns a list of sources (usually one, but query_knowledge_files may return multiple).
+    Returns a tuple of (sources_list, warnings_dict).
+    warnings_dict is only populated for query_knowledge_files when there are skipped chunks.
     """
     _EXPECTS_LIST = {'search_web', 'query_knowledge_files'}
     _EXPECTS_DICT = {'view_knowledge_file', 'view_file'}
+
+    warnings = None
 
     try:
         try:
@@ -240,13 +243,19 @@ def get_citation_source_from_tool_result(
         except (json.JSONDecodeError, TypeError):
             pass  # keep tool_result as-is (e.g. fetch_url returns plain text)
         if isinstance(tool_result, dict) and 'error' in tool_result:
-            return []
+            return [], None
+
+        # Handle new format for query_knowledge_files: {'chunks': [...], 'warnings': {...}}
+        if tool_name == 'query_knowledge_files' and isinstance(tool_result, dict):
+            if 'chunks' in tool_result:
+                warnings = tool_result.get('warnings')
+                tool_result = tool_result['chunks']
 
         # Validate tool_result type based on what the branch expects
         if tool_name in _EXPECTS_LIST and not isinstance(tool_result, list):
-            return []
+            return [], warnings
         elif tool_name in _EXPECTS_DICT and not isinstance(tool_result, dict):
-            return []
+            return [], warnings
 
         if tool_name == 'search_web':
             # Parse JSON array: [{"title": "...", "link": "...", "snippet": "..."}]
@@ -274,7 +283,7 @@ def get_citation_source_from_tool_result(
                     'document': documents,
                     'metadata': metadata,
                 }
-            ]
+            ], None
 
         elif tool_name in ('view_knowledge_file', 'view_file'):
             file_data = tool_result
@@ -299,7 +308,7 @@ def get_citation_source_from_tool_result(
                         }
                     ],
                 }
-            ]
+            ], None
 
         elif tool_name == 'fetch_url':
             url = tool_params.get('url', '')
@@ -318,7 +327,7 @@ def get_citation_source_from_tool_result(
                         }
                     ],
                 }
-            ]
+            ], None
 
         elif tool_name == 'query_knowledge_files':
             chunks = tool_result
@@ -360,10 +369,10 @@ def get_citation_source_from_tool_result(
 
             # Return all grouped sources as a list
             if sources_by_file:
-                return list(sources_by_file.values())
+                return list(sources_by_file.values()), warnings
 
             # Empty result fallback
-            return []
+            return [], warnings
 
         else:
             # Fallback for other tools
@@ -377,7 +386,7 @@ def get_citation_source_from_tool_result(
                     'document': [str(tool_result)],
                     'metadata': [{'source': tool_name, 'name': tool_name}],
                 }
-            ]
+            ], None
     except Exception as e:
         log.exception(f'Error parsing tool result for {tool_name}: {e}')
         return [
@@ -386,7 +395,7 @@ def get_citation_source_from_tool_result(
                 'document': [str(tool_result)],
                 'metadata': [{'source': tool_name}],
             }
-        ]
+        ], None
 
 
 def split_content_and_whitespace(content):
@@ -4401,6 +4410,7 @@ async def streaming_chat_response_handler(response, ctx):
 
                 tool_call_retries = 0
                 tool_call_sources = []  # Track citation sources from tool results
+                tool_call_warnings = []  # Track warnings from tool results (e.g. skipped chunks)
                 all_tool_call_sources = []  # Accumulated sources across all iterations
                 user_message = get_last_user_message(form_data['messages'])
 
@@ -4563,13 +4573,15 @@ async def streaming_chat_response_handler(response, ctx):
                             and tool_result
                         ):
                             try:
-                                citation_sources = get_citation_source_from_tool_result(
+                                citation_sources, citation_warnings = get_citation_source_from_tool_result(
                                     tool_name=tool_function_name,
                                     tool_params=tool_function_params,
                                     tool_result=tool_result,
                                     tool_id=tool.get('tool_id', '') if tool else '',
                                 )
                                 tool_call_sources.extend(citation_sources)
+                                if citation_warnings:
+                                    tool_call_warnings.append(citation_warnings)
                             except Exception as e:
                                 log.exception(f'Error extracting citation source: {e}')
 
@@ -4635,6 +4647,16 @@ async def streaming_chat_response_handler(response, ctx):
                         for source in tool_call_sources:
                             await event_emitter({'type': 'source', 'data': source})
 
+                        # Emit warnings to the frontend for display (e.g. skipped chunks)
+                        if tool_call_warnings:
+                            await event_emitter({
+                                'type': 'warnings',
+                                'data': {
+                                    'message': 'Some document chunks were skipped during retrieval',
+                                    'warnings': tool_call_warnings
+                                }
+                            })
+
                         # Apply tool source context to messages for the model.
                         # Restoring to pre-RAG original prevents duplicating
                         # the RAG template across file and tool sources.
@@ -4682,6 +4704,7 @@ async def streaming_chat_response_handler(response, ctx):
                                         append=False,
                                     )
                         tool_call_sources.clear()
+                        tool_call_warnings.clear()
 
                     # Strip input_image parts (large base64 data URIs) from the
                     # output sent to the frontend — they're only for LLM consumption
