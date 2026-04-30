@@ -1356,7 +1356,7 @@ def save_docs_to_vector_db(
     split: bool = True,
     add: bool = False,
     user=None,
-) -> bool:
+) -> dict:
     def _get_docs_info(docs: list[Document]) -> str:
         docs_info = set()
 
@@ -1474,7 +1474,7 @@ def save_docs_to_vector_db(
                 log.info(f'deleting existing collection {collection_name}')
             elif add is False:
                 log.info(f'collection {collection_name} already exists, overwrite is False and add is False')
-                return True
+                return {'status': True, 'chunk_count': 0}
 
         log.info(f'generating embeddings for {collection_name}')
         embedding_function = get_embedding_function(
@@ -1541,7 +1541,7 @@ def save_docs_to_vector_db(
         )
 
         log.info(f'added {len(items)} items to collection {collection_name}')
-        return True
+        return {'status': True, 'chunk_count': len(items)}
     except Exception as e:
         log.exception(e)
         raise e
@@ -1716,7 +1716,8 @@ async def process_file(
                     )
                     log.info(f'added {len(docs)} items to collection {collection_name}')
 
-                    if result:
+                    if result and result.get('status'):
+                        chunk_count = result.get('chunk_count', 0)
                         # Fresh session for the final update.
                         async with get_async_db() as session:
                             await Files.update_file_metadata_by_id(
@@ -1729,7 +1730,13 @@ async def process_file(
 
                             await Files.update_file_data_by_id(
                                 file.id,
-                                {'status': 'completed'},
+                                {
+                                    'status': 'completed',
+                                    'chunk_count': chunk_count,
+                                    'embedding_status': 'completed',
+                                    'last_processed_at': int(time.time()),
+                                    'last_error': None,
+                                },
                                 db=session,
                             )
                             await Files.update_file_hash_by_id(file.id, hash, db=session)
@@ -1739,6 +1746,7 @@ async def process_file(
                                 'collection_name': collection_name,
                                 'filename': file.filename,
                                 'content': text_content,
+                                'chunk_count': chunk_count,
                             }
                     else:
                         raise Exception('Error saving document to vector database')
@@ -1747,17 +1755,23 @@ async def process_file(
 
         except Exception as e:
             log.exception(e)
+            error_message = str(e)
             # Fresh session for error status update.
             async with get_async_db() as session:
                 await Files.update_file_data_by_id(
                     file.id,
-                    {'status': 'failed'},
+                    {
+                        'status': 'failed',
+                        'embedding_status': 'failed',
+                        'last_error': error_message,
+                        'last_processed_at': int(time.time()),
+                    },
                     db=session,
                 )
                 # Clear the hash so the file can be re-uploaded after fixing the issue
                 await Files.update_file_hash_by_id(file.id, None, db=session)
 
-            if 'No pandoc was found' in str(e):
+            if 'No pandoc was found' in error_message:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=ERROR_MESSAGES.PANDOC_NOT_INSTALLED,
@@ -1765,7 +1779,7 @@ async def process_file(
             else:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=str(e),
+                    detail=error_message,
                 )
 
     else:

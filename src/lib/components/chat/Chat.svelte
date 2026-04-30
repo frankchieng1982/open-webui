@@ -550,6 +550,12 @@
 							message.sources = [data];
 						}
 					}
+				} else if (type === 'warnings') {
+					if (message?.warnings) {
+						message.warnings.push(data);
+					} else {
+						message.warnings = [data];
+					}
 				} else if (type === 'notification') {
 					const toastType = data?.type ?? 'info';
 					const toastContent = data?.content ?? '';

@@ -24,14 +24,49 @@
 
 	export let onClick = (fileId) => {};
 	export let onDelete = (fileId) => {};
+
+	function getEmbeddingStatus(file: any): string {
+		const data = file?.data || {};
+		const status = data.embedding_status || data.status;
+		if (status === 'completed') {
+			return 'completed';
+		} else if (status === 'failed') {
+			return 'failed';
+		} else if (file?.status === 'uploading') {
+			return 'processing';
+		}
+		return 'unknown';
+	}
+
+	function getChunkCount(file: any): number | null {
+		const data = file?.data || {};
+		return data.chunk_count ?? null;
+	}
+
+	function getLastError(file: any): string | null {
+		const data = file?.data || {};
+		return data.last_error ?? null;
+	}
+
+	function getLastProcessedAt(file: any): number | null {
+		const data = file?.data || {};
+		return data.last_processed_at ?? null;
+	}
 </script>
 
 <div class=" max-h-full flex flex-col w-full gap-[0.5px]">
 	{#each files as file (file?.id ?? file?.itemId ?? file?.tempId)}
+		{@const embeddingStatus = getEmbeddingStatus(file)}
+		{@const chunkCount = getChunkCount(file)}
+		{@const lastError = getLastError(file)}
+		{@const lastProcessedAt = getLastProcessedAt(file)}
+
 		<div
 			class=" flex cursor-pointer w-full px-1.5 py-0.5 bg-transparent dark:hover:bg-gray-850/50 hover:bg-white rounded-xl transition {selectedFileId
 				? ''
-				: 'hover:bg-gray-100 dark:hover:bg-gray-850'}"
+				: 'hover:bg-gray-100 dark:hover:bg-gray-850'} {embeddingStatus === 'failed'
+				? 'border-l-2 border-red-500'
+				: ''} {embeddingStatus === 'completed' ? 'border-l-2 border-green-500' : ''}"
 		>
 			<div class="flex items-center">
 				{#if file?.status !== 'uploading'}
@@ -69,10 +104,84 @@
 							{/if}
 						</div>
 					</div>
+
+					<div class="flex gap-2 items-center text-xs">
+						{#if chunkCount !== null}
+							<Tooltip content={`${chunkCount} chunks`}>
+								<span class="text-gray-500">
+									{chunkCount} {chunkCount === 1 ? 'chunk' : 'chunks'}
+								</span>
+							</Tooltip>
+						{/if}
+
+						{#if embeddingStatus === 'completed'}
+							<Tooltip content="Embedding completed successfully">
+								<span class="text-green-600 dark:text-green-400 flex items-center gap-1">
+									<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+										<path
+											fill-rule="evenodd"
+											d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"
+											clip-rule="evenodd"
+										/>
+									</svg>
+									Ready
+								</span>
+							</Tooltip>
+						{:else if embeddingStatus === 'failed'}
+							<Tooltip
+								content={lastError
+									? `Embedding failed: ${lastError}`
+									: 'Embedding failed'}
+							>
+								<span class="text-red-600 dark:text-red-400 flex items-center gap-1">
+									<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+										<path
+											fill-rule="evenodd"
+											d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z"
+											clip-rule="evenodd"
+										/>
+									</svg>
+									Failed
+								</span>
+							</Tooltip>
+						{:else if embeddingStatus === 'processing'}
+							<Tooltip content="Processing...">
+								<span class="text-yellow-600 dark:text-yellow-400 flex items-center gap-1">
+									<Spinner className="size-3" />
+									Processing
+								</span>
+							</Tooltip>
+						{:else}
+							<Tooltip content="Status unknown">
+								<span class="text-gray-500 flex items-center gap-1">
+									<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+										<path
+											fill-rule="evenodd"
+											d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
+											clip-rule="evenodd"
+										/>
+									</svg>
+									Unknown
+								</span>
+							</Tooltip>
+						{/if}
+					</div>
+
+					{#if lastError}
+						<div class="text-xs text-red-600 dark:text-red-400 mt-1 line-clamp-1">
+							Error: {lastError}
+						</div>
+					{/if}
 				</div>
 
 				<div class="flex items-center gap-2 shrink-0">
-					{#if file?.updated_at}
+					{#if lastProcessedAt}
+						<Tooltip content={dayjs(lastProcessedAt * 1000).format('LLLL')}>
+							<div class="text-xs text-gray-500">
+								{dayjs(lastProcessedAt * 1000).fromNow()}
+							</div>
+						</Tooltip>
+					{:else if file?.updated_at}
 						<Tooltip content={dayjs(file.updated_at * 1000).format('LLLL')}>
 							<div>
 								{dayjs(file.updated_at * 1000).fromNow()}

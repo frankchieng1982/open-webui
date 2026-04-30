@@ -52,6 +52,7 @@
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 
 	import Error from './Error.svelte';
+	import Warning from './Warning.svelte';
 	import Citations from './Citations.svelte';
 	import CodeExecutions from './CodeExecutions.svelte';
 	import ContentRenderer from './ContentRenderer.svelte';
@@ -826,6 +827,12 @@
 
 							{#if message?.error}
 								<Error content={message?.error?.content ?? message.content} />
+							{/if}
+
+							{#if message?.warnings}
+								{#each message.warnings as warning}
+									<Warning content={warning} />
+								{/each}
 							{/if}
 
 							{#if (message?.sources || message?.citations) && (model?.info?.meta?.capabilities?.citations ?? true)}
